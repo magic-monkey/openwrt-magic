@@ -87,7 +87,6 @@ jobs:
           for d in immortalwrt-sdk-*/; do [ -d "$d" ] && mv "$d" sdk; done
           [ -d sdk ] || { echo "ERROR: sdk dir not found"; exit 1; }
           ls -lh sdk/staging_dir/host/bin/openssl sdk/staging_dir/host/bin/libdeflate-gzip
-          echo "CONFIG_PACKAGE_luci-app-adguardhome=y" >> sdk/.config
 
       - name: Fetch upstream kenzok78/luci-app-adguardhome
         run: |
@@ -105,6 +104,7 @@ jobs:
       - name: Compile package
         run: |
           cd sdk
+          make defconfig
           make package/luci-app-adguardhome/compile -j$(nproc) V=s
 
       - name: Collect apk artifact
