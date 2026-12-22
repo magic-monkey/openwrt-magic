@@ -106,6 +106,8 @@ jobs:
       - name: Compile package
         run: |
           cd openwrt
+          # 先构建 host 工具（openssl / libdeflate / apk 等），否则 apk 签名密钥生成会失败
+          make tools/compile -j$(nproc)
           make package/luci-app-adguardhome/compile -j$(nproc) V=s
 
       - name: Collect apk artifact
