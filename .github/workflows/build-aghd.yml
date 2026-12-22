@@ -95,6 +95,13 @@ jobs:
           echo "Upstream commit: $(git rev-parse HEAD)"
           grep -E '^PKG_VERSION|^PKG_RELEASE' Makefile
 
+      - name: Prepare luci.mk for SDK
+        run: |
+          mkdir -p sdk/feeds/luci
+          curl -fsSL --retry 3 -o sdk/feeds/luci/luci.mk \
+            https://raw.githubusercontent.com/immortalwrt/luci/openwrt-25.12/luci.mk
+          wc -l sdk/feeds/luci/luci.mk
+
       - name: Apply anti-rate-limit patch
         run: |
           python3 patch_aghd.py sdk/package/luci-app-adguardhome/root/usr/share/AdGuardHome/update_core.sh
