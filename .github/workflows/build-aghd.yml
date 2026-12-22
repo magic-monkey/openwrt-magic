@@ -83,7 +83,9 @@ jobs:
           curl -fSL --retry 3 -o "$SDK" \
             "https://downloads.immortalwrt.org/releases/25.12-SNAPSHOT/targets/x86/64/$SDK"
           tar --zstd -xf "$SDK"
-          mv immortalwrt-sdk-* sdk
+          rm -f "$SDK"
+          for d in immortalwrt-sdk-*/; do [ -d "$d" ] && mv "$d" sdk; done
+          [ -d sdk ] || { echo "ERROR: sdk dir not found"; exit 1; }
           ls -lh sdk/staging_dir/host/bin/openssl sdk/staging_dir/host/bin/libdeflate-gzip
           echo "CONFIG_PACKAGE_luci-app-adguardhome=y" >> sdk/.config
 
