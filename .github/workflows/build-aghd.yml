@@ -117,7 +117,7 @@ jobs:
       - name: Collect apk artifact
         id: artifact
         run: |
-          APK=$(find sdk/bin -type f -name 'luci-app-adguardhome_*.apk' | head -1)
+          APK=$(find sdk/bin -type f -name 'luci-app-adguardhome*.apk' | head -1)
           if [ -z "$APK" ]; then
             echo "ERROR: no apk produced"; find sdk/bin -type f | head -30; exit 1
           fi
