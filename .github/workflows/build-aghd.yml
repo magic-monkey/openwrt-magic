@@ -1,0 +1,146 @@
+name: Build luci-app-adguardhome (ImmortalWrt 25.12 x86_64)
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force rebuild even if upstream commit is unchanged'
+        type: boolean
+        default: false
+  push:
+    paths:
+      - '.github/workflows/build-aghd.yml'
+      - 'patch_aghd.py'
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
+      upstream_sha: ${{ steps.decide.outputs.upstream_sha }}
+      upstream_ver: ${{ steps.decide.outputs.upstream_ver }}
+      upstream_date: ${{ steps.decide.outputs.upstream_date }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Query upstream latest commit
+        id: upstream
+        run: |
+          set -e
+          JSON=$(curl -fsSL --retry 3 https://api.github.com/repos/kenzok78/luci-app-adguardhome/commits/master)
+          SHA=$(echo "$JSON" | jq -r '.sha')
+          DATE=$(echo "$JSON" | jq -r '.commit.author.date')
+          VER=$(curl -fsSL --retry 3 https://raw.githubusercontent.com/kenzok78/luci-app-adguardhome/master/Makefile \
+            | awk -F':=' '/^PKG_VERSION:=/{v=$2} /^PKG_RELEASE:=/{r=$2} END{print v"-r"r}')
+          echo "sha=$SHA"
+          echo "ver=$VER"
+          echo "date=$DATE"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "date=$DATE" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to build
+        id: decide
+        run: |
+          LAST=$(cat .aghd-upstream-sha 2>/dev/null || true)
+          SHA="${{ steps.upstream.outputs.sha }}"
+          FORCE="${{ inputs.force }}"
+          if [ "$LAST" = "$SHA" ] && [ "$FORCE" != "true" ]; then
+            echo "Upstream unchanged ($SHA), skip build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Upstream changed (last=$LAST, now=$SHA), start build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "upstream_sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_ver=${{ steps.upstream.outputs.ver }}" >> "$GITHUB_OUTPUT"
+          echo "upstream_date=${{ steps.upstream.outputs.date }}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison gawk gettext git \
+            libncurses-dev libssl-dev python3 rsync unzip zlib1g-dev file wget zstd jq
+
+      - name: Clone ImmortalWrt 25.12 source and feeds
+        run: |
+          git clone --depth 1 -b openwrt-25.12 https://github.com/immortalwrt/immortalwrt.git openwrt
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          echo "CONFIG_PACKAGE_luci-app-adguardhome=y" >> .config
+          make defconfig
+
+      - name: Fetch upstream kenzok78/luci-app-adguardhome
+        run: |
+          cd openwrt
+          rm -rf package/luci-app-adguardhome
+          git clone --depth 1 https://github.com/kenzok78/luci-app-adguardhome.git package/luci-app-adguardhome
+          cd package/luci-app-adguardhome
+          echo "Upstream commit: $(git rev-parse HEAD)"
+          grep -E '^PKG_VERSION|^PKG_RELEASE' Makefile
+
+      - name: Apply anti-rate-limit patch
+        run: |
+          python3 patch_aghd.py openwrt/package/luci-app-adguardhome/root/usr/share/AdGuardHome/update_core.sh
+          sh -n openwrt/package/luci-app-adguardhome/root/usr/share/AdGuardHome/update_core.sh
+          grep -n AGHD_ANTI_RATELIMIT openwrt/package/luci-app-adguardhome/root/usr/share/AdGuardHome/update_core.sh
+
+      - name: Compile package
+        run: |
+          cd openwrt
+          make package/luci-app-adguardhome/compile -j$(nproc) V=s
+
+      - name: Collect apk artifact
+        id: artifact
+        run: |
+          APK=$(find openwrt/bin -type f -name 'luci-app-adguardhome_*.apk' | head -1)
+          if [ -z "$APK" ]; then
+            echo "ERROR: no apk produced"; find openwrt/bin -type f | head -30; exit 1
+          fi
+          cp "$APK" "luci-app-adguardhome_${{ needs.check.outputs.upstream_ver }}_x86_64.apk"
+          echo "apk=luci-app-adguardhome_${{ needs.check.outputs.upstream_ver }}_x86_64.apk" >> "$GITHUB_OUTPUT"
+          ls -lh *.apk
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: aghd-${{ needs.check.outputs.upstream_ver }}-${{ needs.check.outputs.upstream_sha }}
+          name: luci-app-adguardhome ${{ needs.check.outputs.upstream_ver }} (upstream ${{ needs.check.outputs.upstream_sha }})
+          body: |
+            Auto-built from [kenzok78/luci-app-adguardhome](https://github.com/kenzok78/luci-app-adguardhome)
+            - Upstream commit: `${{ needs.check.outputs.upstream_sha }}` (${{ needs.check.outputs.upstream_date }})
+            - Version: `${{ needs.check.outputs.upstream_ver }}`
+            - Target: ImmortalWrt 25.12-SNAPSHOT / x86_64 / apk
+            - Patched: `AGHD_ANTI_RATELIMIT` fallback for GitHub API rate limit in `update_core.sh`
+            - Does NOT bundle the AdGuardHome core binary (keeps existing `/usr/bin/AdGuardHome`)
+          files: ${{ steps.artifact.outputs.apk }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Record upstream commit SHA
+        run: |
+          echo "${{ needs.check.outputs.upstream_sha }}" > .aghd-upstream-sha
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .aghd-upstream-sha
+          git diff --cached --quiet || git commit -m "chore: record aghd upstream ${{ needs.check.outputs.upstream_sha }}"
+          git push
+
+      - name: Upload apk to Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-adguardhome-apk
+          path: ${{ steps.artifact.outputs.apk }}
