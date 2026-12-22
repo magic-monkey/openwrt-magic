@@ -30,11 +30,16 @@ jobs:
 
       - name: Query upstream latest commit
         id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          JSON=$(curl -fsSL --retry 3 https://api.github.com/repos/kenzok78/luci-app-adguardhome/commits/master)
-          SHA=$(echo "$JSON" | jq -r '.sha')
-          DATE=$(echo "$JSON" | jq -r '.commit.author.date')
+          # git ls-remote 不依赖 GitHub REST API，避免匿名限流
+          SHA=$(git ls-remote https://github.com/kenzok78/luci-app-adguardhome.git HEAD | awk '{print $1}')
+          [ -n "$SHA" ] || { echo "ERROR: empty SHA"; exit 1; }
+          DATE=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/kenzok78/luci-app-adguardhome/commits/$SHA" \
+            | jq -r '.commit.author.date // "unknown"')
           VER=$(curl -fsSL --retry 3 https://raw.githubusercontent.com/kenzok78/luci-app-adguardhome/master/Makefile \
             | awk -F':=' '/^PKG_VERSION:=/{v=$2} /^PKG_RELEASE:=/{r=$2} END{print v"-r"r}')
           echo "sha=$SHA"
